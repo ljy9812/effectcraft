@@ -278,8 +278,9 @@ impl EffectcraftApp {
     /// tab next to its parent's instead of replacing it).
     fn tab_docs(&self) -> Vec<DocRow> {
         let st = &self.session.state;
-        // The comp the Timeline shows: its lock while valid, else the active comp (#109).
-        let shown = self.ui.timeline_lock.filter(|c| self.session.project.comp(*c).is_some()).or(st.active_comp);
+        // The comp the Timeline shows: its lock while that comp is open, else the active comp
+        // (#109).
+        let shown = self.ui.timeline_lock.filter(|c| self.session.project.comp(*c).is_some() && st.open_comps.contains(c)).or(st.active_comp);
         st.open_comps
             .iter()
             .filter_map(|id| {

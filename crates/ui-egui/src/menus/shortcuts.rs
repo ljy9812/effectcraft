@@ -1,5 +1,5 @@
 use super::frontend::run_engine;
-use super::invoke::invoke;
+use super::invoke::{invoke, invoke_shown};
 use super::{EffectcraftApp, PanelKind, Value, json};
 use crate::state::Tool;
 
@@ -498,6 +498,12 @@ fn handle_shortcuts_impl(app: &mut EffectcraftApp, ctx: &egui::Context, tab_only
     for (key, mods, pressed, physical_key) in events {
         // (Per event: a shortcut can change the tool, the selection or the focused panel.)
         let (focused, contexts) = (app.ui.focused.shortcut_scope(), active_contexts(app));
+        // The Timeline locked to a comp that is not active: its keys edit the comp it shows, as
+        // its clicks do (`apply_actions`), not the active one.
+        let aimed = (app.ui.focused == PanelKind::Timeline)
+            .then(|| crate::panels::timeline::shown_comp_id(app))
+            .flatten()
+            .filter(|c| app.session.active_comp_id() != Some(*c));
         // Plain Spacebar runs its shortcut (Play Current Preview) on the release: held, it is
         // the Hand tool (After Effects), and a drag with it must not start or stop playback.
         if key == egui::Key::Space && (!pressed || !mods.any()) {
@@ -543,7 +549,7 @@ fn handle_shortcuts_impl(app: &mut EffectcraftApp, ctx: &egui::Context, tab_only
             if app.ui.focused == PanelKind::RenderQueue {
                 continue;
             }
-            let _ = invoke(app, ctx, "edit.clear", json!({}));
+            let _ = invoke_shown(app, ctx, "edit.clear", json!({}), aimed);
             continue;
         }
         // The narrowest active scope wins a chord: an active context, the focused panel, the
@@ -574,7 +580,7 @@ fn handle_shortcuts_impl(app: &mut EffectcraftApp, ctx: &egui::Context, tab_only
             {
                 ctx.data_mut(|d| d.insert_temp(system_paste_id(), t.clone()));
             }
-            if let Err(e) = invoke(app, ctx, &id, params) {
+            if let Err(e) = invoke_shown(app, ctx, &id, params, aimed) {
                 app.ui.status = e;
             }
             ctx.data_mut(|d| d.remove_temp::<String>(system_paste_id()));

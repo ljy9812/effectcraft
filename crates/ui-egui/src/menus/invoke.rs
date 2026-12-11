@@ -221,6 +221,40 @@ pub fn waits_on_dialog(result: &Value) -> bool {
     result.get("dialog").is_some()
 }
 
+/// Runs `id` aimed at the comp the Timeline shows when it is locked to a comp that is not active:
+/// that comp is active for the command and named in `params`, and the comp the rest of the window
+/// follows is selected again afterward, unless the command switched comps (as `comp.open` does).
+pub(crate) fn invoke_shown(
+    app: &mut EffectcraftApp,
+    ctx: &egui::Context,
+    id: &str,
+    mut params: Value,
+    shown: Option<effectcraft_engine::project::ItemId>,
+) -> Result<Value, String> {
+    let Some(shown) = shown else { return invoke(app, ctx, id, params) };
+    let real = app.session.active_comp_id();
+    let switched = real != Some(shown);
+    if switched {
+        app.session.activate_comp(shown);
+    }
+    // A command that already names its target (`comp.open`, a proxy comp) keeps it.
+    if effectcraft_engine::find_command(id).is_some() {
+        if let Some(p) = params.as_object_mut() {
+            p.entry("comp").or_insert_with(|| json!(shown.0));
+        } else if params.is_null() {
+            params = json!({"comp": shown.0});
+        }
+    }
+    let out = invoke(app, ctx, id, params);
+    if switched && app.session.active_comp_id() == Some(shown) {
+        match real {
+            Some(c) => app.session.activate_comp(c),
+            None => app.session.activate_comp_none(),
+        }
+    }
+    out
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
     crate::control::check_script_render(app, id)?;

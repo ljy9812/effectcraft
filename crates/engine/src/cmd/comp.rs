@@ -165,7 +165,7 @@ fn close(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn work_area(s: &mut Session, p: &Value) -> Result<Value> {
     let cid = comp_id(s, p)?;
-    let t = s.time();
+    let t = s.time_of(cid);
     let begin = f_p(p, "start").map(Tick::from_seconds_f64);
     let end = f_p(p, "end").map(Tick::from_seconds_f64);
     let which = str_p(p, "set");

@@ -6,6 +6,7 @@
 //! keyframe navigator, scrubbable values). Right: time navigator, ruler with work area and cache
 //! bar, layer duration bars, keyframes, the CTI, and the value graph editor.
 
+use effectcraft_engine::CompSelection;
 use effectcraft_engine::color::BlendMode;
 use effectcraft_engine::keyframe::{Interp, Value};
 use effectcraft_engine::project::{
@@ -213,7 +214,8 @@ fn pick_whip(
     app.auto.add(auto, rect, label);
     if resp.drag_started() {
         let state: PickWhip = (kind, layer, prop, rect.center());
-        let selected = &app.session.state.selected_layers;
+        let selection = shown_selection(app);
+        let selected = &selection.layers;
         let layers = match (kind, shown_comp(app)) {
             (WHIP_MATTE, Some(comp)) => video_targets(comp, LayerId(layer), selected),
             _ => edited_layers(LayerId(layer), selected),
@@ -785,7 +787,8 @@ pub fn locate(app: &EffectcraftApp, layer: u64, time: Option<f64>) -> Option<(f3
 pub fn begin_rename(app: &mut EffectcraftApp, ctx: &egui::Context) {
     // A selected effect, mask, shape group or text animator renames before its layer (as in
     // After Effects, #1061).
-    let group = app.session.state.selected_props.iter().rev().find_map(|(lid, uid)| {
+    let selection = shown_selection(app);
+    let group = selection.props.iter().rev().find_map(|(lid, uid)| {
         let g = shown_comp(app)?.layer(*lid)?.props.find_group(*uid).filter(|g| g.is_instance())?;
         Some((lid.0, g.uid, g.name.clone(), matches!(g.kind, GroupKind::Effect { .. })))
     });
@@ -818,7 +821,7 @@ pub fn begin_rename(app: &mut EffectcraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    if let Some(l) = app.session.state.selected_layers.first().and_then(|id| shown_comp(app).and_then(|c| c.layer(*id))) {
+    if let Some(l) = selection.layers.first().and_then(|id| shown_comp(app).and_then(|c| c.layer(*id))) {
         start_rename(ctx, l.id.0, &l.name);
     }
 }
@@ -1182,7 +1185,7 @@ fn reveal_rows(app: &EffectcraftApp, l: &Layer, kinds: &[String], rows: &mut Vec
         }
     }
     // SS: the selected properties and groups (as Animation ▸ Reveal Properties shows them).
-    let selected: std::collections::BTreeSet<u64> = app.session.state.selected_props.iter().filter(|(lid, _)| *lid == l.id).map(|(_, u)| *u).collect();
+    let selected: std::collections::BTreeSet<u64> = shown_selection(app).props.iter().filter(|(lid, _)| *lid == l.id).map(|(_, u)| *u).collect();
     if has("props") || has("selected") {
         let picked: std::collections::BTreeSet<u64> =
             if has("props") { tl.reveal_props.iter().copied().chain(selected.iter().copied().filter(|_| has("selected"))).collect() } else { selected };
@@ -1949,6 +1952,7 @@ fn begin_rows(app: &mut EffectcraftApp, ui: &mut egui::Ui, tl: Tl) -> Rw {
     let outline_rect = Rect::from_min_max(rows_rect.min, pos2(graph_x0 - 1.0, rows_rect.max.y));
     let outline_empty = ui.interact(outline_rect, egui::Id::unique("tl-layer-bg"), Sense::click_and_drag());
     app.auto.add("timeline.layerMarquee", outline_rect, "Drag empty outline to select layers");
+    let selection = shown_selection(app);
     Rw {
         lp,
         gp,
@@ -1959,9 +1963,9 @@ fn begin_rows(app: &mut EffectcraftApp, ui: &mut egui::Ui, tl: Tl) -> Rw {
         empty_rect,
         empty,
         outline_empty,
-        selected: app.session.state.selected_layers.clone(),
-        sel_keys: app.session.state.selected_keys.clone(),
-        sel_props: app.session.state.selected_props.clone(),
+        selected: selection.layers,
+        sel_keys: selection.keys,
+        sel_props: selection.props,
         ui_actions: Vec::new(),
         hit_rows: Vec::new(),
         dim_hits: Vec::new(),
@@ -1969,10 +1973,43 @@ fn begin_rows(app: &mut EffectcraftApp, ui: &mut egui::Ui, tl: Tl) -> Rw {
     }
 }
 
-/// The comp the Timeline shows: the one it is locked to while that comp exists, else the active
-/// comp (#109).
+/// The comp the Timeline shows: the one it is locked to while that comp exists and is open, else
+/// the active comp (#109). Closing a comp takes it off the tabs, so the lock to it is dropped.
 pub(crate) fn shown_comp_id(app: &EffectcraftApp) -> Option<ItemId> {
-    app.ui.timeline_lock.filter(|c| app.session.project.comp(*c).is_some()).or_else(|| app.session.active_comp_id())
+    app.ui.timeline_lock.filter(|c| lock_shown(app, *c)).or_else(|| app.session.active_comp_id())
+}
+
+/// Whether the Timeline's lock to `c` is still shown: the comp exists and is open.
+fn lock_shown(app: &EffectcraftApp, c: ItemId) -> bool {
+    app.session.project.comp(c).is_some() && app.session.state.open_comps.contains(&c)
+}
+
+/// Drops the Timeline's lock and its tab's lock icon (a closed or deleted comp, a new project).
+fn drop_lock(app: &mut EffectcraftApp) {
+    app.ui.timeline_lock = None;
+    app.ui.locked_tabs.remove(&crate::dock::PanelKind::Timeline.id());
+}
+
+/// Drops a lock whose comp has closed or gone, so the Timeline follows the active comp again and
+/// its tab no longer shows the lock.
+pub(crate) fn sync_lock(app: &mut EffectcraftApp) {
+    if app.ui.timeline_lock.is_some_and(|c| !lock_shown(app, c)) {
+        drop_lock(app);
+    }
+}
+
+/// The selection of the comp the Timeline shows: the active comp's live selection while it follows
+/// it, else that comp's own parked selection (#1001).
+pub(crate) fn shown_selection(app: &EffectcraftApp) -> CompSelection {
+    match shown_comp_id(app) {
+        Some(cid) if app.session.active_comp_id() != Some(cid) => app.session.state.comp_selections.get(&cid).cloned().unwrap_or_default(),
+        _ => CompSelection {
+            layers: app.session.state.selected_layers.clone(),
+            props: app.session.state.selected_props.clone(),
+            keys: app.session.state.selected_keys.clone(),
+            vertices: app.session.state.selected_vertices.clone(),
+        },
+    }
 }
 
 /// [`shown_comp_id`] as the comp, for the rows and the helpers that read it.
@@ -1998,7 +2035,7 @@ pub(crate) fn scope_lock(app: &mut EffectcraftApp) {
     let epoch = app.session.script_ui.project_epoch;
     if app.ui.timeline_lock_epoch != epoch {
         app.ui.timeline_lock_epoch = epoch;
-        app.ui.timeline_lock = None;
+        drop_lock(app);
     }
 }
 
@@ -2014,10 +2051,7 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
     ignore_middle_press(ui, rect);
     // A locked Timeline keeps the comp it was locked to, while another is the active one (#109);
     // a lock on a comp that has since closed is dropped and the active comp shown again.
-    let locked = app.ui.timeline_lock.filter(|c| app.session.project.comp(*c).is_some());
-    if app.ui.timeline_lock.is_some() && locked.is_none() {
-        app.ui.timeline_lock = None;
-    }
+    sync_lock(app);
     let Some(cid) = shown_comp_id(app) else {
         empty_timeline(app, ui, rect);
         return;
@@ -2915,7 +2949,8 @@ fn reveal_scroll(app: &mut EffectcraftApp, g: &Tl) {
     }
     if scroll_to == Some(crate::state::ScrollTo::Layer) {
         // The topmost selected layer, in stack order.
-        let sel = &app.session.state.selected_layers;
+        let selection = shown_selection(app);
+        let sel = &selection.layers;
         let top = comp.layers.iter().find(|l| sel.contains(&l.id)).map(|l| l.id);
         if let Some(i) = rows.iter().position(|r| matches!(r.kind, RowKind::Layer) && Some(r.layer) == top) {
             app.ui.timeline.scroll_y = rows.iter().take(i).map(|r| row_height(r, rh)).sum();
@@ -3873,7 +3908,7 @@ fn group_row_click(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, rc: 
         // property rows and Effect Controls headers do (#2552: several effects and styles for
         // one animation preset).
         let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-        if add && app.session.state.selected_props.contains(&(layer.id, *uid)) {
+        if add && shown_selection(app).props.contains(&(layer.id, *uid)) {
             actions.push(("prop.deselect".into(), json!({"layer": layer.id.0, "prop": uid})));
         } else {
             actions.push(("prop.select".into(), json!({"layer": layer.id.0, "prop": uid, "selectKeys": false, "add": add})));
@@ -5030,8 +5065,8 @@ fn key_drag_follow(app: &mut EffectcraftApp, g: &mut Rw) {
                 if shift {
                     // The current time and whatever it snaps to (keys, layer ends, markers), but
                     // not the moving keys themselves.
-                    let moving: Vec<f64> =
-                        app.session.state.selected_keys.iter().filter_map(|k| comp.layer(k.layer).map(|l| l.comp_time(k.time).seconds())).collect();
+                    let selection = shown_selection(app);
+                    let moving: Vec<f64> = selection.keys.iter().filter_map(|k| comp.layer(k.layer).map(|l| l.comp_time(k.time).seconds())).collect();
                     let mut cands = snap_candidates(&comp, rows);
                     cands.retain(|c| !moving.iter().any(|m| (m - c).abs() < 1e-9));
                     cands.push(time.seconds());
@@ -5586,7 +5621,8 @@ fn shape_add_popup(
             params["paint"] = json!(true);
         }
         // Into the selected shape group, as After Effects does.
-        let group = app.session.state.selected_props.iter().filter(|(l, _)| *l == layer.id).find_map(|(_, u)| {
+        let selection = shown_selection(app);
+        let group = selection.props.iter().filter(|(l, _)| *l == layer.id).find_map(|(_, u)| {
             let g = layer.props.find_group(*u)?;
             (g.match_id == "group" && g.sub("contents").is_some()).then_some(g.uid)
         });
