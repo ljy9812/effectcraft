@@ -1,5 +1,31 @@
 use super::*;
 
+/// Keyframe commands take their comp from the active one, so the locked comp has to be made
+/// active while they run: a key selected and deleted on the Timeline must be the shown comp's.
+#[test]
+fn timeline_key_edits_target_the_shown_comp_not_the_active_one() {
+    let mut s = effectcraft_engine::Session::default();
+    s.execute("comp.new", json!({"name": "Locked", "width": 64, "height": 64, "duration": 4})).unwrap();
+    let locked = s.active_comp_id().unwrap();
+    let shown_layer = s.execute("layer.newSolid", json!({"name": "Shown", "color": "#406080"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("prop.addKey", json!({"layer": shown_layer, "path": "transform/opacity", "time": 0.0, "value": 40.0})).unwrap();
+    s.execute("comp.new", json!({"name": "Active", "width": 64, "height": 64, "duration": 4})).unwrap();
+    let active = s.active_comp_id().unwrap();
+    let active_layer = s.execute("layer.newSolid", json!({"name": "Active Layer", "color": "#e04020"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("prop.addKey", json!({"layer": active_layer, "path": "transform/opacity", "time": 0.0, "value": 70.0})).unwrap();
+    let mut app = EffectcraftApp::new(s);
+    let keys = |app: &EffectcraftApp, c: ItemId, l: u64| {
+        app.session.project.comp(c).unwrap().layer(LayerId(l)).unwrap().props.prop("transform/opacity").unwrap().keys.len()
+    };
+    let uid = app.session.project.comp(locked).unwrap().layer(LayerId(shown_layer)).unwrap().props.prop("transform/opacity").unwrap().uid;
+    let actions =
+        vec![("keys.select".to_string(), json!({"keys": [{"layer": shown_layer, "prop": uid, "time": 0.0}]})), ("keys.delete".to_string(), json!({}))];
+    apply_actions(&mut app, &egui::Context::default(), actions, locked);
+    assert!(app.ui.status.is_empty(), "the edit reported {}", app.ui.status);
+    assert_eq!(keys(&app, locked, shown_layer), 0, "the shown comp's key was not deleted");
+    assert_eq!(keys(&app, active, active_layer), 1, "the active comp's key was deleted instead");
+}
+
 /// The Timeline shows the comp it is locked to while another is active (#109), so its edits must
 /// name that comp: otherwise a layer id would resolve in the active comp, or fail there.
 #[test]

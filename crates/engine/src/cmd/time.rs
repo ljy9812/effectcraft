@@ -93,19 +93,22 @@ pub fn parse_display_time(s: &Session, comp: &Comp, text: &str, current: i64) ->
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
-    let comp = s.active_comp().ok_or(EngineError::NoComp)?;
+    let cid = super::comp_id(s, p)?;
+    let comp = s.project.comp(cid).ok_or(EngineError::NoComp)?;
     // Dialog number fields send floats (`5.0`), so a frame is any JSON number, rounded.
     let t = if let Some(f) = f_p(p, "frame") {
         comp.frame_rate.tick_of(f.round() as i64)
     } else if let Some(tc) = str_p(p, "timecode") {
-        let cur = comp.frame_rate.frame_at(s.time());
+        let cur = comp.frame_rate.frame_at(s.time_of(cid));
         let f = parse_display_time(s, comp, tc, cur).map_err(|e| super::bad("time.set", e))?;
         comp.frame_rate.tick_of(f)
     } else {
         Tick::from_seconds_f64(f_p(p, "time").ok_or_else(|| super::bad("time.set", "need `time`, `frame` or `timecode`"))?)
     };
-    s.set_time(t);
-    Ok(report(s))
+    let (frame, display) = (comp.frame_rate.frame_at(t), display_time(s, comp, t));
+    s.set_time_of(cid, t);
+    // The report is about `comp`, which is the active one unless a caller named another.
+    if s.active_comp_id() == Some(cid) { Ok(report(s)) } else { Ok(json!({"time": t.seconds(), "frame": frame, "display": display})) }
 }
 
 fn step(s: &mut Session, p: &Value) -> Result<Value> {
