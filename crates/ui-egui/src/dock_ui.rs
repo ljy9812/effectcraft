@@ -6,6 +6,7 @@
 //! each group header, and runs every layout change through its command path
 //! (`window.dockAction`), so pointer, menu and control-channel changes share one route.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use craft_behavior::dock::{Action, Floating};
@@ -470,15 +471,17 @@ impl EffectcraftApp {
         } else {
             craft_ui::runtime::drag::cancel(&ctx, craft_behavior::CancelReason::HostChanged);
         }
-        for p in locks {
-            if p == PanelKind::EffectControls {
-                // Locks on the layer the panel shows (nothing to lock without one).
-                let on = self.ui.effect_controls_lock.is_none();
-                if panels::effect_controls::set_lock(self, on) != on {
-                    self.ui.status = crate::i18n::tr("Select a layer to lock Effect Controls").to_string();
-                }
-            } else if !self.ui.locked_tabs.remove(&p.id()) {
-                self.ui.locked_tabs.insert(p.id().to_string());
+        for (members, on) in locks {
+            // A group's lock sets every lockable tab in it, not just the selected one (#109).
+            self.ui.locked_tabs = lock_group(&self.ui.locked_tabs, &members, on);
+            if members.contains(&PanelKind::Timeline) {
+                // The Timeline keeps the comp it showed when it was locked, and follows the
+                // active one again when unlocked. The epoch drops it after a project change.
+                self.ui.timeline_lock = if on { self.session.active_comp_id() } else { None };
+                self.ui.timeline_lock_epoch = self.session.script_ui.project_epoch;
+            }
+            if members.contains(&PanelKind::EffectControls) && panels::effect_controls::set_lock(self, on) != on {
+                self.ui.status = crate::i18n::tr("Select a layer to lock Effect Controls").to_string();
             }
         }
         if let Some(open) = menu {
@@ -690,12 +693,28 @@ fn is_locked(app: &EffectcraftApp, panel: PanelKind) -> bool {
     }
 }
 
+/// The locked-tab set after setting every lockable member of a group to `on`, keeping every other
+/// panel's state: the group header's lock acts on the whole group (motrune #109). Effect Controls'
+/// lock is not a tab lock ([`UiState::effect_controls_lock`]); it is handled apart.
+fn lock_group(states: &BTreeSet<String>, members: &[PanelKind], on: bool) -> BTreeSet<String> {
+    let mut next = states.clone();
+    for member in members.iter().copied().filter(|p| has_lock(*p) && *p != PanelKind::EffectControls) {
+        if on {
+            next.insert(member.id());
+        } else {
+            next.remove(&member.id());
+        }
+    }
+    next
+}
+
 /// EffectCraft's side of the dock area for one frame.
 struct EffectPanels<'a> {
     app: &'a mut EffectcraftApp,
     tokens: Tokens,
-    /// Viewer locks clicked.
-    locks: Vec<PanelKind>,
+    /// Lock clicks: the lockable tabs of the group whose header was clicked, and the state they
+    /// go to (a click on a group's lock locks or unlocks every lockable tab in it).
+    locks: Vec<(Vec<PanelKind>, bool)>,
     /// The ≡ button clicked: its panel, where its menu opens and the viewport it was clicked in.
     menu: Option<panels::OpenPanelMenu>,
     /// Where each panel body was drawn, in drawing order (floating windows last).
@@ -752,7 +771,9 @@ impl DockPanels<PanelKind> for EffectPanels<'_> {
             let lock = Rect::from_center_size(slot.center(), vec2(14.0, 14.0));
             let locked = is_locked(self.app, active);
             if dock::lock_button(ui, lock, active, locked, &t, &mut self.app.auto) {
-                self.locks.push(active);
+                // A click on the group's lock locks or unlocks every lockable tab in the group.
+                let members: Vec<PanelKind> = panels.iter().copied().filter(|p| has_lock(*p)).collect();
+                self.locks.push((members, !locked));
             }
         }
         let (slot, _) = ui.allocate_exact_size(vec2(MENU_W, height), Sense::hover());
@@ -929,5 +950,21 @@ mod tests {
         for (windows, want) in cases {
             assert_eq!(handed_over_to_the_timeline(windows.into_iter()), want, "{want}");
         }
+    }
+
+    /// #109: the group header's lock locks every lockable tab in the group, not just the selected
+    /// one; a panel outside the group keeps its state.
+    #[test]
+    fn locking_group_locks_all_members() {
+        let members = [PanelKind::Composition, PanelKind::Viewer(1), PanelKind::Timeline, PanelKind::Project];
+        let outside = PanelKind::Viewer(9);
+        let locked = lock_group(&BTreeSet::new(), &members, true);
+        for panel in [PanelKind::Composition, PanelKind::Viewer(1), PanelKind::Timeline] {
+            assert!(locked.contains(&panel.id()), "{panel:?} is locked with its group");
+        }
+        assert!(!locked.contains(&PanelKind::Project.id()), "Project has no lock");
+        assert!(!locked.contains(&outside.id()), "a panel outside the group stays unlocked");
+        let unlocked = lock_group(&locked, &members, false);
+        assert!(unlocked.is_empty(), "unlocking the group unlocks its members");
     }
 }

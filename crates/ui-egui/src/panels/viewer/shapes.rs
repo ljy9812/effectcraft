@@ -40,6 +40,25 @@ pub(crate) fn layer_at_including_locked<'a>(ectx: &EvalCtx<'a>, cpt: [f64; 2]) -
     hit_testable_layers(ectx.comp, ectx.time).find(|l| layer_quad(ectx, l).is_some_and(|(_, q, _)| quad_area(&q) > 1e-9 && point_in_quad(cpt, &q)))
 }
 
+/// The layer a Pan Behind double-click at comp point `pos` acts on: the front-most layer, in the
+/// order `layers` gives them, that `hit` says covers `pos`. Kept apart from the geometry so the
+/// pick can be tested without drawing the comp (motrune #52).
+pub(crate) fn pan_behind_target<L: Copy>(layers: impl IntoIterator<Item = L>, pos: [f64; 2], hit: impl Fn(L, [f64; 2]) -> bool) -> Option<L> {
+    layers.into_iter().find(|layer| hit(*layer, pos))
+}
+
+/// Centers the anchor of the layer a Pan Behind double-click at comp point `pos` hits, with
+/// `layer.centerAnchor`; nothing when no layer is there. Returns the layer it centered (motrune
+/// #52: the anchor goes to the centre of the layer's content, which for a layer centered in the
+/// comp is the canvas centre).
+pub(crate) fn pan_behind(app: &mut EffectcraftApp, ectx: &EvalCtx, pos: [f64; 2]) -> Option<LayerId> {
+    let target = pan_behind_target(layers_at(ectx, pos).map(|l| l.id), pos, |id, p| layer_hit(ectx, id, p))?;
+    if let Err(e) = app.session.execute("layer.centerAnchor", json!({"layers": [target.0]})) {
+        app.ui.status = e.to_string();
+    }
+    Some(target)
+}
+
 /// Area of a quad (shoelace formula); zero when its corners coincide or are collinear.
 fn quad_area(q: &[[f64; 2]; 4]) -> f64 {
     (0..4).map(|i| q[i][0] * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * q[i][1]).sum::<f64>().abs() / 2.0

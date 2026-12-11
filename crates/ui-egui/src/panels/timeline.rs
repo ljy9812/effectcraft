@@ -1969,6 +1969,17 @@ fn begin_rows(app: &mut EffectcraftApp, ui: &mut egui::Ui, tl: Tl) -> Rw {
     }
 }
 
+/// Once a frame: a lock made in another project (New, Open: the ids start over) is dropped,
+/// whether or not the Timeline is on screen. A lock whose comp was deleted is dropped in
+/// [`show`], which follows the active comp again.
+pub(crate) fn scope_lock(app: &mut EffectcraftApp) {
+    let epoch = app.session.script_ui.project_epoch;
+    if app.ui.timeline_lock_epoch != epoch {
+        app.ui.timeline_lock_epoch = epoch;
+        app.ui.timeline_lock = None;
+    }
+}
+
 /// The Timeline panel for the active composition inside `rect`: draws the header, ruler, work
 /// area and cache bars, the layer rows with their switch and value cells, the time graph and its
 /// keys, and the footer; and turns this frame's clicks, drags and drops into commands. Without an
@@ -1979,7 +1990,13 @@ fn begin_rows(app: &mut EffectcraftApp, ui: &mut egui::Ui, tl: Tl) -> Rw {
 /// `app.ui.timeline` and egui's temp data.
 pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
     ignore_middle_press(ui, rect);
-    let Some(cid) = app.session.active_comp_id() else {
+    // A locked Timeline keeps the comp it was locked to, while another is the active one (#109);
+    // a lock on a comp that has since closed is dropped and the active comp shown again.
+    let locked = app.ui.timeline_lock.filter(|c| app.session.project.comp(*c).is_some());
+    if app.ui.timeline_lock.is_some() && locked.is_none() {
+        app.ui.timeline_lock = None;
+    }
+    let Some(cid) = locked.or_else(|| app.session.active_comp_id()) else {
         empty_timeline(app, ui, rect);
         return;
     };
@@ -4490,12 +4507,8 @@ fn key_drag_begin(app: &mut EffectcraftApp, g: &Rw, kh: &KeyHit<'_>) {
     let comp = g.tl.comp.clone();
     let sel_keys = &g.sel_keys;
     // Alt-drag the first or last key of a selected group: scale the group in time.
-    if kresp.drag_started()
-        && mods.alt
-        && !mods.command
-        && let Some(c) = app.session.active_comp_arc()
-    {
-        super::graph_tools::alt_scale_begin(app, &ctx, &c, ct.seconds());
+    if kresp.drag_started() && mods.alt && !mods.command {
+        super::graph_tools::alt_scale_begin(app, &ctx, &comp, ct.seconds());
     }
     // A plain drag moves the selected keys. The timeline follows it (below): this
     // widget's id changes with the key's time, so its own drag would end after
@@ -4723,9 +4736,7 @@ fn alt_scale_and_graph(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, 
     let actions = &mut g.tl.actions;
     let graph_on = g.graph_on;
     let gp = g.gp.clone();
-    if let Some(c) = app.session.active_comp_arc() {
-        super::graph_tools::alt_scale_update(app, &ctx, &c, tm, &mut *actions);
-    }
+    super::graph_tools::alt_scale_update(app, &ctx, &comp, tm, &mut *actions);
     // Graph editor.
     if graph_on {
         super::graph::show(

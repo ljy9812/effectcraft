@@ -160,6 +160,40 @@ fn with_ctx<T>(s: &effectcraft_engine::Session, f: impl FnOnce(&EvalCtx) -> T) -
     f(&EvalCtx::new(&s.project, s.active_comp_id().unwrap(), comp, Tick::ZERO))
 }
 
+/// #52: a Pan Behind double-click on a layer centers its anchor once; a 200×100 layer filling a
+/// 200×100 comp has its content's centre at the comp's centre, so the anchor lands there.
+#[test]
+fn pan_behind_double_click_centers_anchor() {
+    let mut app = crate::EffectcraftApp::new(effectcraft_engine::Session::default());
+    app.session.execute("comp.new", json!({"name": "C", "width": 200, "height": 100, "duration": 1})).unwrap();
+    let layer =
+        app.session.execute("layer.newSolid", json!({"name": "Box", "color": "#000000", "width": 200, "height": 100})).unwrap()["layer"].as_u64().unwrap();
+    // Off the content's centre first, so centering it moves the anchor.
+    app.session.execute("layer.setTransform", json!({"prop": "anchor", "value": [0, 0]})).unwrap();
+    let snap = app.session.project.clone();
+    let comp = app.session.active_comp_arc().unwrap();
+    let cid = app.session.active_comp_id().unwrap();
+    let ectx = EvalCtx {
+        project: &snap,
+        comp_id: cid,
+        comp: &comp,
+        time: Tick::ZERO,
+        expr: None,
+        footage: None,
+        property_overrides: &[],
+        media_overrides: &[],
+        reads: None,
+    };
+    let centre = [100.0, 50.0];
+    // The double-click at the comp's centre hits the layer.
+    let hit = super::shapes::pan_behind_target(layers_at(&ectx, centre).map(|l| l.id), centre, |id, p| layer_hit(&ectx, id, p));
+    assert_eq!(hit, Some(LayerId(layer)), "the layer under the double-click");
+    // Centering the anchor once puts it at the layer's content centre.
+    assert_eq!(super::shapes::pan_behind(&mut app, &ectx, centre), Some(LayerId(layer)));
+    let anchor = app.session.active_comp().unwrap().layer(LayerId(layer)).unwrap().props.prop("transform/anchor").unwrap().value.as_vec2();
+    assert!((anchor[0] - 100.0).abs() < 1.0 && (anchor[1] - 50.0).abs() < 1.0, "the content's centre: {anchor:?}");
+}
+
 /// #2870: the pivot of a child follows its parent, through the camera for a 3D layer
 /// and none behind it.
 #[test]

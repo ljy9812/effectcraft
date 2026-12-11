@@ -2056,6 +2056,13 @@ fn phase_dblclick(app: &mut EffectcraftApp, ectx: &EvalCtx, resp: &egui::Respons
         ov::begin_free_transform(&ctx, l, m);
     } else if resp.double_clicked()
         && !text_owns
+        && app.ui.tool == Tool::PanBehind
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        // Pan Behind, double-click on a layer: Center Anchor Point in Layer Content (motrune #52).
+        shapes::pan_behind(app, ectx, map.to_comp(pos));
+    } else if resp.double_clicked()
+        && !text_owns
         && !app.ui.tool.is_pen()
         && let Some(pos) = resp.interact_pointer_pos()
     {

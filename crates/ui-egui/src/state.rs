@@ -734,6 +734,16 @@ pub struct UiState {
     /// bring a locked panel forward (the tab's lock icon, as After Effects' viewer lock).
     #[serde(default)]
     pub locked_tabs: BTreeSet<String>,
+    /// The composition the Timeline is locked to (its tab's lock icon): while the active comp
+    /// changes elsewhere, the Timeline keeps showing this one (motrune #109). Cleared when the
+    /// comp is deleted, when the lock is turned off, and when the project is replaced: the lock
+    /// is kept only while its comp exists (see `panels::timeline::scope_lock`).
+    #[serde(default)]
+    pub timeline_lock: Option<ItemId>,
+    /// The project the Timeline's lock was made in (`ScriptUi::project_epoch`): a new or opened
+    /// project reuses comp ids, so its lock is dropped (see `panels::timeline::scope_lock`).
+    #[serde(skip)]
+    pub timeline_lock_epoch: u64,
     /// Effect Controls locked to a layer (its tab's lock icon): the panel keeps showing that
     /// layer whatever is selected while its comp is the active comp. Cleared when the layer or
     /// its comp is deleted, and when the project is replaced (see
@@ -870,6 +880,8 @@ impl Default for UiState {
             dock_locked: false,
             maximized: None,
             locked_tabs: BTreeSet::new(),
+            timeline_lock: None,
+            timeline_lock_epoch: 0,
             effect_controls_lock: None,
             effect_controls_lock_epoch: 0,
             viewers: Default::default(),

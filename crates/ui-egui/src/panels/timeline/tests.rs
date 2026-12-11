@@ -1177,3 +1177,20 @@ fn shape_header_drop_keeps_resolved_same_parent_index_and_suppresses_noop() {
         assert_eq!(moved.props.find_group(nested).unwrap().children.iter().map(Node::uid).collect::<Vec<_>>(), vec![path_uid, stroke_uid, moving]);
     }
 }
+
+/// #109: the Timeline's lock belongs to the project it was made in. New or Open reuses comp ids,
+/// so the epoch drops the lock and the panel follows the active comp again; the same project
+/// keeps it.
+#[test]
+fn timeline_lock_is_dropped_after_the_project_is_replaced() {
+    let mut app = crate::EffectcraftApp::new(effectcraft_engine::Session::default());
+    app.session.execute("comp.new", json!({"name": "C", "width": 10, "height": 10, "duration": 1})).unwrap();
+    app.ui.timeline_lock = app.session.active_comp_id();
+    app.ui.timeline_lock_epoch = app.session.script_ui.project_epoch;
+    assert!(app.ui.timeline_lock.is_some(), "locked to the active comp");
+    scope_lock(&mut app);
+    assert!(app.ui.timeline_lock.is_some(), "the same project keeps the lock");
+    app.session.script_ui.project_epoch += 1;
+    scope_lock(&mut app);
+    assert!(app.ui.timeline_lock.is_none(), "a replaced project drops the lock");
+}
