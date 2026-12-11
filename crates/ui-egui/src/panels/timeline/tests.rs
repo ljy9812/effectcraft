@@ -1,5 +1,35 @@
 use super::*;
 
+/// The Timeline shows the comp it is locked to while another is active (#109), so its edits must
+/// name that comp: otherwise a layer id would resolve in the active comp, or fail there.
+#[test]
+fn timeline_edits_target_the_shown_comp_not_the_active_one() {
+    let mut s = effectcraft_engine::Session::default();
+    s.execute("comp.new", json!({"name": "Locked", "width": 64, "height": 64, "duration": 4})).unwrap();
+    let locked = s.active_comp_id().unwrap();
+    let shown_layer = s.execute("layer.newSolid", json!({"name": "Shown", "color": "#406080"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("comp.new", json!({"name": "Active", "width": 64, "height": 64, "duration": 4})).unwrap();
+    let active = s.active_comp_id().unwrap();
+    let active_layer = s.execute("layer.newSolid", json!({"name": "Active Layer", "color": "#e04020"})).unwrap()["layer"].as_u64().unwrap();
+    assert_ne!(locked, active);
+    let mut app = EffectcraftApp::new(s);
+    let opacity = |app: &EffectcraftApp, c: ItemId, l: u64| {
+        app.session.project.comp(c).unwrap().layer(LayerId(l)).unwrap().props.prop("transform/opacity").unwrap().value.clone()
+    };
+    // An edit the rows collected, as apply_actions gets it: no `comp`, the shown comp passed.
+    let edit = vec![("prop.set".to_string(), json!({"layer": shown_layer, "path": "transform/opacity", "value": 42.0}))];
+    apply_actions(&mut app, &egui::Context::default(), edit, locked);
+    assert!(app.ui.status.is_empty(), "the edit reported {}", app.ui.status);
+    match opacity(&app, locked, shown_layer) {
+        Value::Scalar(v) => assert!((v - 42.0).abs() < 1e-9, "the shown comp's layer was not edited: {v}"),
+        other => panic!("opacity is not a scalar: {other:?}"),
+    }
+    match opacity(&app, active, active_layer) {
+        Value::Scalar(v) => assert!((v - 100.0).abs() < 1e-9, "the edit landed in the active comp: {v}"),
+        other => panic!("opacity is not a scalar: {other:?}"),
+    }
+}
+
 /// Alt/Option-drag takes the same Project items `layer.replaceSource` does: compositions,
 /// footage and solids, never folders, data files or 3D models.
 #[test]
@@ -1171,7 +1201,8 @@ fn shape_header_drop_keeps_resolved_same_parent_index_and_suppresses_noop() {
             assert_eq!(actions[0].1["index"], json!(3));
             assert_eq!(actions[0].1.get("parent"), (!same_parent).then_some(json!(nested)).as_ref());
         }
-        apply_actions(&mut app, &ctx, actions);
+        let shown = app.session.active_comp_id().unwrap();
+        apply_actions(&mut app, &ctx, actions, shown);
         let moved = app.session.active_comp().unwrap().layer(layer).unwrap();
         assert_eq!(moved.props.parent_of(moving).unwrap().uid, nested);
         assert_eq!(moved.props.find_group(nested).unwrap().children.iter().map(Node::uid).collect::<Vec<_>>(), vec![path_uid, stroke_uid, moving]);

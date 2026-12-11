@@ -214,7 +214,7 @@ fn pick_whip(
     if resp.drag_started() {
         let state: PickWhip = (kind, layer, prop, rect.center());
         let selected = &app.session.state.selected_layers;
-        let layers = match (kind, app.session.active_comp()) {
+        let layers = match (kind, shown_comp(app)) {
             (WHIP_MATTE, Some(comp)) => video_targets(comp, LayerId(layer), selected),
             _ => edited_layers(LayerId(layer), selected),
         };
@@ -730,7 +730,7 @@ pub(crate) fn set_zoom(tl: &mut crate::state::TimelineState, comp: &Comp, pps: f
 /// `;`: from the whole comp, zoom in to frame level around the CTI; otherwise show the whole comp.
 pub fn toggle_frame_zoom(app: &mut EffectcraftApp, ctx: &egui::Context) {
     let Some((_, w)) = ctx.data(|d| d.get_temp::<(f32, f32)>(egui::Id::unique("timeline-graph-area"))) else { return };
-    let Some(comp) = app.session.active_comp_arc() else { return };
+    let Some(comp) = shown_comp_arc(app) else { return };
     let fit = fit_pps(w, &comp);
     if app.ui.timeline.pps.is_some_and(|p| p > fit) {
         set_zoom(&mut app.ui.timeline, &comp, fit, fit, 0.0, 0.0);
@@ -751,14 +751,14 @@ pub fn toggle_fit_zoom(app: &mut EffectcraftApp, ctx: &egui::Context) {
     }
     let Some((start, pps)) = tl.before_fit.take() else { return };
     let Some((_, w)) = ctx.data(|d| d.get_temp::<(f32, f32)>(egui::Id::unique("timeline-graph-area"))) else { return };
-    let Some(comp) = app.session.active_comp_arc() else { return };
+    let Some(comp) = shown_comp_arc(app) else { return };
     set_zoom(&mut app.ui.timeline, &comp, pps, fit_pps(w, &comp), start, 0.0);
 }
 
 /// Zoom the time ruler around the CTI.
 pub fn zoom(app: &mut EffectcraftApp, ctx: &egui::Context, k: f64) {
     let Some((_, w)) = ctx.data(|d| d.get_temp::<(f32, f32)>(egui::Id::unique("timeline-graph-area"))) else { return };
-    let Some(comp) = app.session.active_comp_arc() else { return };
+    let Some(comp) = shown_comp_arc(app) else { return };
     let fit = fit_pps(w, &comp);
     let pps = app.ui.timeline.pps.unwrap_or(fit);
     let cti = app.session.time().seconds();
@@ -786,7 +786,7 @@ pub fn begin_rename(app: &mut EffectcraftApp, ctx: &egui::Context) {
     // A selected effect, mask, shape group or text animator renames before its layer (as in
     // After Effects, #1061).
     let group = app.session.state.selected_props.iter().rev().find_map(|(lid, uid)| {
-        let g = app.session.active_comp()?.layer(*lid)?.props.find_group(*uid).filter(|g| g.is_instance())?;
+        let g = shown_comp(app)?.layer(*lid)?.props.find_group(*uid).filter(|g| g.is_instance())?;
         Some((lid.0, g.uid, g.name.clone(), matches!(g.kind, GroupKind::Effect { .. })))
     });
     if let Some((layer, uid, name, is_fx)) = group {
@@ -805,7 +805,7 @@ pub fn begin_rename(app: &mut EffectcraftApp, ctx: &egui::Context) {
                 false
             }
             let mut open = vec![];
-            if let Some(l) = app.session.active_comp().and_then(|c| c.layer(LayerId(layer))) {
+            if let Some(l) = shown_comp(app).and_then(|c| c.layer(LayerId(layer))) {
                 ancestors(&l.props, uid, &mut open);
             }
             open.retain(|u| *u != uid);
@@ -818,7 +818,7 @@ pub fn begin_rename(app: &mut EffectcraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    if let Some(l) = app.session.state.selected_layers.first().and_then(|id| app.session.active_comp().and_then(|c| c.layer(*id))) {
+    if let Some(l) = app.session.state.selected_layers.first().and_then(|id| shown_comp(app).and_then(|c| c.layer(*id))) {
         start_rename(ctx, l.id.0, &l.name);
     }
 }
@@ -1313,7 +1313,7 @@ fn enclosing_groups(l: &Layer, uid: u64) -> Vec<u64> {
 /// Twirl open the groups holding `props` of `layer` that sit inside effects, so their rows show
 /// (a U reveal, an EE reveal, a puppet pin placed or moved in the viewer).
 pub(crate) fn open_effect_paths(app: &mut EffectcraftApp, layer: u64, props: &[u64]) {
-    let Some(l) = app.session.active_comp().and_then(|c| c.layer(LayerId(layer))) else { return };
+    let Some(l) = shown_comp(app).and_then(|c| c.layer(LayerId(layer))) else { return };
     let Some(fx) = l.effects().map(|g| g.uid) else { return };
     let mut open = vec![];
     for p in props {
@@ -1330,7 +1330,7 @@ pub(crate) fn open_effect_paths(app: &mut EffectcraftApp, layer: u64, props: &[u
 pub(crate) fn open_revealed(app: &mut EffectcraftApp, layers: &[u64], kinds: &[String]) {
     for kind in kinds.iter().filter(|k| matches!(k.as_str(), "animated" | "expressions")) {
         for id in layers {
-            let Some(l) = app.session.active_comp().and_then(|c| c.layer(LayerId(*id))) else { continue };
+            let Some(l) = shown_comp(app).and_then(|c| c.layer(LayerId(*id))) else { continue };
             let mut found = vec![];
             collect_props(&l.props, &mut found, &|p| prop_visible(p, l) && reveal_matches(p, &[], kind));
             open_effect_paths(app, *id, &found);
@@ -1969,6 +1969,22 @@ fn begin_rows(app: &mut EffectcraftApp, ui: &mut egui::Ui, tl: Tl) -> Rw {
     }
 }
 
+/// The comp the Timeline shows: the one it is locked to while that comp exists, else the active
+/// comp (#109).
+fn shown_comp_id(app: &EffectcraftApp) -> Option<ItemId> {
+    app.ui.timeline_lock.filter(|c| app.session.project.comp(*c).is_some()).or_else(|| app.session.active_comp_id())
+}
+
+/// [`shown_comp_id`] as the comp, for the rows and the helpers that read it.
+fn shown_comp(app: &EffectcraftApp) -> Option<&Comp> {
+    app.session.project.comp(shown_comp_id(app)?)
+}
+
+/// [`shown_comp_id`] as an `Arc`, for the helpers that keep it.
+fn shown_comp_arc(app: &EffectcraftApp) -> Option<Arc<Comp>> {
+    app.session.project.comp_arc(shown_comp_id(app)?)
+}
+
 /// Once a frame: a lock made in another project (New, Open: the ids start over) is dropped,
 /// whether or not the Timeline is on screen. A lock whose comp was deleted is dropped in
 /// [`show`], which follows the active comp again.
@@ -1996,7 +2012,7 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if app.ui.timeline_lock.is_some() && locked.is_none() {
         app.ui.timeline_lock = None;
     }
-    let Some(cid) = locked.or_else(|| app.session.active_comp_id()) else {
+    let Some(cid) = shown_comp_id(app) else {
         empty_timeline(app, ui, rect);
         return;
     };
@@ -2061,7 +2077,7 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
     drop_targets(app, ui, g);
     let Rw { tl, ui_actions, .. } = rw;
     apply_ui_acts(app, &tl.comp, ui_actions);
-    apply_actions(app, &tl.ctx, tl.actions);
+    apply_actions(app, &tl.ctx, tl.actions, cid);
     watch.end(app, &tl.ctx);
 }
 
@@ -2120,12 +2136,26 @@ fn apply_ui_acts(app: &mut EffectcraftApp, comp: &Comp, ui_actions: Vec<UiAct>) 
     }
 }
 
-/// Runs the commands the frame collected through [`crate::menus::invoke`].
-fn apply_actions(app: &mut EffectcraftApp, ctx: &egui::Context, actions: Vec<(String, serde_json::Value)>) {
-    for (id, params) in actions {
+/// Runs the commands the frame collected through [`crate::menus::invoke`], aimed at the comp the
+/// Timeline shows (its lock, else the active comp, #109). A command that takes its comp from the
+/// `comp` parameter would otherwise edit the active comp while another is shown: its layer ids
+/// would name whatever layer shares them there.
+fn apply_actions(app: &mut EffectcraftApp, ctx: &egui::Context, actions: Vec<(String, serde_json::Value)>, shown: ItemId) {
+    let aimed = app.session.active_comp_id() != Some(shown);
+    for (id, mut params) in actions {
         if id == "__endMerge" {
             app.session.history.merge_key = None;
             continue;
+        }
+        // A command that already names its target (`comp.open`, a proxy comp) keeps it.
+        if aimed && effectcraft_engine::find_command(&id).is_some() {
+            if let Some(p) = params.as_object_mut() {
+                if !p.contains_key("comp") {
+                    p.insert("comp".into(), json!(shown.0));
+                }
+            } else if params.is_null() {
+                params = json!({"comp": shown.0});
+            }
         }
         if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
             app.ui.status = e;
@@ -2380,7 +2410,7 @@ fn header_search_and_switches(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &T
                 "graph" => app.ui.timeline.graph_editor = !app.ui.timeline.graph_editor,
                 "flowchart" => app.show_panel(crate::dock::PanelKind::Flowchart),
                 _ => {
-                    let _ = app.session.execute("comp.setSwitch", json!({"switch": id}));
+                    let _ = app.session.execute("comp.setSwitch", json!({"comp": g.cid.0, "switch": id}));
                 }
             }
         }
@@ -2493,7 +2523,7 @@ fn work_area_bar(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Tl) {
             a += work_area_snap(app, &comp, &[a, a + len], pps);
         }
         let a = fr.snap_nearest(Tick::from_seconds_f64(a.clamp(0.0, (comp.duration.seconds() - len).max(0.0)))).seconds();
-        let _ = app.session.execute("comp.workArea", json!({"start": a, "end": a + len, "merge": "wa-drag"}));
+        let _ = app.session.execute("comp.workArea", json!({"comp": g.cid.0, "start": a, "end": a + len, "merge": "wa-drag"}));
     }
     for (hx, set) in [(wa.min.x, "begin"), (wa.max.x, "end")] {
         let hr = Rect::from_center_size(pos2(hx, wa.center().y), vec2(8.0, 14.0));
@@ -2517,7 +2547,7 @@ fn work_area_bar(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Tl) {
             }
             let secs = fr.snap_nearest(Tick::from_seconds_f64(secs)).seconds();
             let key = if set == "begin" { "start" } else { "end" };
-            let _ = app.session.execute("comp.workArea", json!({key: secs, "merge": "wa-drag"}));
+            let _ = app.session.execute("comp.workArea", json!({"comp": g.cid.0, key: secs, "merge": "wa-drag"}));
         }
     }
 }
@@ -2685,7 +2715,7 @@ fn ruler_scrub(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Tl) {
         // Ctrl/Cmd-drag scrubs the audio too (After Effects).
         if rresp.dragged()
             && ui.input(|i| i.modifiers.command)
-            && let Some(cid) = app.session.active_comp_id()
+            && let Some(cid) = shown_comp_id(app)
         {
             // The app clock: the audio scrub's idle timeout compares against it in the tick.
             let now = app.now();
@@ -6226,7 +6256,7 @@ fn layer_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>,
     // comp's layers, as in Effect Controls; the choice is written through the same
     // undoable prop.set as the other value arms.
     let r = Rect::from_min_size(pos2(x, at.y - 9.0), vec2(150.0, 18.0));
-    if let Some(comp) = app.session.active_comp_arc()
+    if let Some(comp) = shown_comp_arc(app)
         && let Some(chosen) = widgets::layer_picker(ui, r, &comp.layers, *l, &t, egui::Id::unique(("tl-lay", uid)))
     {
         ve.set_step(actions, chosen.map(|id| json!(id)).unwrap_or(serde_json::Value::Null));
