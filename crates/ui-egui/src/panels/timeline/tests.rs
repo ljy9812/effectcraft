@@ -85,6 +85,31 @@ fn timeline_edits_target_the_shown_comp_not_the_active_one() {
     }
 }
 
+/// A frame with no action, or only the undo-merge end marker, must not make the shown comp
+/// active even for an instant: `activate_comp` ends the text edit session and clears the current
+/// track, so switching for an empty frame would break typing and IME in the viewer every frame
+/// while the Timeline shows a comp that is not active (#109).
+#[test]
+fn an_empty_action_frame_keeps_the_active_comps_edit_and_track() {
+    let mut s = effectcraft_engine::Session::default();
+    s.execute("comp.new", json!({"name": "Shown", "width": 64, "height": 64, "duration": 4})).unwrap();
+    let shown = s.active_comp_id().unwrap();
+    s.execute("comp.new", json!({"name": "Active", "width": 64, "height": 64, "duration": 4})).unwrap();
+    let active = s.active_comp_id().unwrap();
+    assert_ne!(shown, active);
+    let mut app = EffectcraftApp::new(s);
+    app.session.state.text_edit = Some(effectcraft_engine::commands::text_edit::TextEdit::default());
+    app.session.state.current_track = Some((LayerId(3), 7));
+    let edit = app.session.state.text_edit.clone();
+    let track = app.session.state.current_track;
+    for actions in [vec![], vec![("__endMerge".to_string(), json!({}))]] {
+        apply_actions(&mut app, &egui::Context::default(), actions, shown);
+        assert_eq!(app.session.active_comp_id(), Some(active), "the active comp changed");
+        assert_eq!(app.session.state.text_edit, edit, "the text edit session was ended");
+        assert_eq!(app.session.state.current_track, track, "the current track was cleared");
+    }
+}
+
 /// Alt/Option-drag takes the same Project items `layer.replaceSource` does: compositions,
 /// footage and solids, never folders, data files or 3D models.
 #[test]

@@ -2183,10 +2183,15 @@ fn apply_ui_acts(app: &mut EffectcraftApp, comp: &Comp, cid: ItemId, ui_actions:
 fn apply_actions(app: &mut EffectcraftApp, ctx: &egui::Context, actions: Vec<(String, serde_json::Value)>, shown: ItemId) {
     let real = app.session.active_comp_id();
     let aimed = real != Some(shown);
+    // Only a run of real commands needs the shown comp active. A frame with no actions (or only
+    // the undo-merge end marker) must leave the active comp alone: `activate_comp` ends the text
+    // edit session and drops the current track, so switching for an empty frame would break
+    // typing and IME in the viewer every frame while the Timeline shows another comp.
+    let switching = aimed && actions.iter().any(|(id, _)| id != "__endMerge");
     // The keyframe, time and selection commands take their comp from the active one, with no
     // `comp` parameter to carry: make the shown comp active for the commands, then put the one
     // the rest of the window follows back before any other panel draws.
-    if aimed {
+    if switching {
         app.session.activate_comp(shown);
     }
     for (id, mut params) in actions {
@@ -2209,7 +2214,7 @@ fn apply_actions(app: &mut EffectcraftApp, ctx: &egui::Context, actions: Vec<(St
         }
     }
     // A command that opened another comp (`comp.open`) keeps it active; otherwise restore.
-    if aimed && app.session.active_comp_id() == Some(shown) {
+    if switching && app.session.active_comp_id() == Some(shown) {
         match real {
             Some(c) => app.session.activate_comp(c),
             None => app.session.activate_comp_none(),

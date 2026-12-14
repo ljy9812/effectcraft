@@ -1,5 +1,5 @@
 use super::frontend::run_engine;
-use super::invoke::{invoke, invoke_shown};
+use super::invoke::invoke_shown;
 use super::{EffectcraftApp, PanelKind, Value, json};
 use crate::state::Tool;
 
@@ -203,6 +203,13 @@ fn only_shift(m: egui::Modifiers) -> bool {
     m.shift && !m.alt && !m.ctrl && !m.command && !m.mac_cmd
 }
 
+/// The comp the focused Timeline shows when it is locked to a comp that is not active. Shortcuts
+/// then act on that comp (`invoke_shown`), as the Timeline's clicks and edits do (`apply_actions`),
+/// not on the active one.
+pub(crate) fn aimed_comp(app: &EffectcraftApp) -> Option<effectcraft_engine::project::ItemId> {
+    (app.ui.focused == PanelKind::Timeline).then(|| crate::panels::timeline::shown_comp_id(app)).flatten().filter(|c| app.session.active_comp_id() != Some(*c))
+}
+
 /// Dispatch keyboard shortcuts (skipped while typing in a text field).
 pub fn handle_shortcuts(app: &mut EffectcraftApp, ctx: &egui::Context) {
     handle_shortcuts_impl(app, ctx, false);
@@ -305,7 +312,8 @@ pub fn claim_mini_flowchart_tab(app: &mut EffectcraftApp, ctx: &egui::Context) -
     }
     ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any())));
-    if let Err(e) = invoke(app, ctx, "comp.miniFlowchart", json!({})) {
+    let aimed = aimed_comp(app);
+    if let Err(e) = invoke_shown(app, ctx, "comp.miniFlowchart", json!({}), aimed) {
         app.ui.status = e;
     }
     // Closing it gives the keyboard focus back to the widget in the panel that had it.
@@ -429,8 +437,9 @@ fn collect_key_events(ctx: &egui::Context, start: Option<egui::Modifiers>, clipb
 }
 
 /// Numpad * (or `*` typed with Shift+8): Add Marker (#275). egui has no key for it, so it
-/// comes as text.
-fn numpad_star_marker(app: &mut EffectcraftApp, ctx: &egui::Context) {
+/// comes as text. `aimed` is the comp the focused Timeline shows when it is locked to another
+/// one, so the marker lands on the comp the Timeline edits.
+fn numpad_star_marker(app: &mut EffectcraftApp, ctx: &egui::Context, aimed: Option<effectcraft_engine::project::ItemId>) {
     if !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "*"))) {
         return;
     }
@@ -444,7 +453,7 @@ fn numpad_star_marker(app: &mut EffectcraftApp, ctx: &egui::Context) {
             },
         );
     if let Some((id, params)) = bound
-        && let Err(e) = invoke(app, ctx, &id, if params.is_null() { json!({}) } else { params })
+        && let Err(e) = invoke_shown(app, ctx, &id, if params.is_null() { json!({}) } else { params }, aimed)
     {
         app.ui.status = e;
     }
@@ -489,7 +498,8 @@ fn handle_shortcuts_impl(app: &mut EffectcraftApp, ctx: &egui::Context, tab_only
     let mut events = collect_key_events(ctx, start, clipboard, project, &queued);
     events.retain(|(key, _, _, _)| (*key == egui::Key::Tab) == tab_only);
     if !tab_only && clipboard && app.dialog.is_none() {
-        numpad_star_marker(app, ctx);
+        let aimed = aimed_comp(app);
+        numpad_star_marker(app, ctx, aimed);
     }
     if events.is_empty() {
         return;
@@ -500,10 +510,7 @@ fn handle_shortcuts_impl(app: &mut EffectcraftApp, ctx: &egui::Context, tab_only
         let (focused, contexts) = (app.ui.focused.shortcut_scope(), active_contexts(app));
         // The Timeline locked to a comp that is not active: its keys edit the comp it shows, as
         // its clicks do (`apply_actions`), not the active one.
-        let aimed = (app.ui.focused == PanelKind::Timeline)
-            .then(|| crate::panels::timeline::shown_comp_id(app))
-            .flatten()
-            .filter(|c| app.session.active_comp_id() != Some(*c));
+        let aimed = aimed_comp(app);
         // Plain Spacebar runs its shortcut (Play Current Preview) on the release: held, it is
         // the Hand tool (After Effects), and a drag with it must not start or stop playback.
         if key == egui::Key::Space && (!pressed || !mods.any()) {
